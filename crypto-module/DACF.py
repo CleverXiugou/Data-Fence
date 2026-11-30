@@ -2027,14 +2027,14 @@ def _error_payload(code, message):
 
 
 def create_app(data_dir=None, max_bytes=None, cors_origins=None, legacy_setup=False):
-    """Create the production API application used by ``uvicorn DACF:app``."""
+    """Create the DACF algorithm API application."""
     try:
         from fastapi import FastAPI, Request, HTTPException
         from starlette.exceptions import HTTPException as StarletteHTTPException
         from fastapi.middleware.cors import CORSMiddleware
         from fastapi.responses import JSONResponse
     except ImportError as error:
-        raise RuntimeError('Install requirements-api.txt to run the HTTP service.') from error
+        raise RuntimeError('Install release/requirements.txt to run the HTTP service.') from error
 
     data_dir = data_dir or os.environ.get('DACF_DATA_DIR', str(Path.cwd() / 'api_data'))
     max_bytes = max_bytes if max_bytes is not None else int(os.environ.get('DACF_MAX_BYTES', str(10 * 1024 * 1024)))
