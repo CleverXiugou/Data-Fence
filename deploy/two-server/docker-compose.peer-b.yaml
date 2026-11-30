@@ -1,0 +1,48 @@
+networks:
+  fabric_mvp:
+    name: fabric_mvp
+
+volumes:
+  peer0_org1_data:
+
+services:
+  peer0_org1:
+    container_name: fabric-mvp-peer0-org1
+    image: hyperledger/fabric-peer:2.5.16
+    restart: unless-stopped
+    networks:
+      fabric_mvp:
+        aliases:
+          - peer0.org1.example.com
+    ports:
+      - "${PEER_BIND_IP:-0.0.0.0}:17051:7051"
+      - "127.0.0.1:17052:7052"
+    extra_hosts:
+      - "orderer.example.com:${ORDERER_HOST_IP}"
+    environment:
+      CORE_PEER_ID: peer0.org1.example.com
+      CORE_PEER_ADDRESS: peer0.org1.example.com:7051
+      CORE_PEER_LISTENADDRESS: 0.0.0.0:7051
+      CORE_PEER_CHAINCODEADDRESS: 127.0.0.1:17052
+      CORE_PEER_CHAINCODELISTENADDRESS: 0.0.0.0:7052
+      CORE_PEER_LOCALMSPID: Org1MSP
+      CORE_LEDGER_HISTORY_ENABLEHISTORYDATABASE: "true"
+      CORE_PEER_MSPCONFIGPATH: /etc/hyperledger/fabric/msp
+      CORE_PEER_TLS_ENABLED: "true"
+      CORE_PEER_TLS_CERT_FILE: /etc/hyperledger/fabric/tls/server.crt
+      CORE_PEER_TLS_KEY_FILE: /etc/hyperledger/fabric/tls/server.key
+      CORE_PEER_TLS_ROOTCERT_FILE: /etc/hyperledger/fabric/tls/ca.crt
+      CORE_PEER_GOSSIP_EXTERNALENDPOINT: ${PEER_EXTERNAL_ENDPOINT:-peer0.org1.example.com:7051}
+      CORE_PEER_OPERATIONS_LISTENADDRESS: 0.0.0.0:9444
+      CORE_METRICS_PROVIDER: prometheus
+    volumes:
+      - ./organizations/peerOrganizations/org1.example.com/peers/peer0.org1.example.com/msp:/etc/hyperledger/fabric/msp:ro
+      - ./organizations/peerOrganizations/org1.example.com/peers/peer0.org1.example.com/tls:/etc/hyperledger/fabric/tls:ro
+      - ./organizations/peerOrganizations/org1.example.com/users/Admin@org1.example.com/msp:/etc/hyperledger/fabric/admin-msp:ro
+      - ./organizations/ordererOrganizations/example.com/orderers/orderer.example.com/tls:/etc/hyperledger/orderer/tls:ro
+      - ./channel-artifacts:/channel-artifacts:ro
+      - ./chaincode:/chaincode/identity-binding:ro
+      - ./packages:/packages
+      - peer0_org1_data:/var/hyperledger/production
+      - /var/run/docker.sock:/var/run/docker.sock
+    command: peer node start

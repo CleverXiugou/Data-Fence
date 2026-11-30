@@ -1,0 +1,10 @@
+-r requirements.txt
+# Python 3.7-compatible versions for the existing charm environment.
+fastapi==0.103.2
+starlette==0.27.0
+pydantic==1.10.22
+typing-extensions==4.7.1
+uvicorn==0.22.0
+python-multipart==0.0.6
+# API integration tests (TestClient).
+httpx==0.24.1

@@ -1,0 +1,1 @@
+"""Identity binding interface."""

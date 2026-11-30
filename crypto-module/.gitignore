@@ -1,0 +1,48 @@
+# Python 缓存
+__pycache__/
+*.py[cod]
+
+# 本地虚拟环境
+.venv/
+venv/
+env/
+
+# 私密环境配置；保留不含真实凭据的示例文件
+.env
+.env.*
+*.env
+!.env.example
+!*.env.example
+
+# 运行数据和解密后的文件
+api_data/
+decrypted_files/
+
+# 本地 SQLite 数据库及其事务文件
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite-journal
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite3
+*.sqlite3-journal
+*.sqlite3-wal
+*.sqlite3-shm
+
+# 日志及测试/工具缓存
+*.log
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+
+# 编辑器和系统文件
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

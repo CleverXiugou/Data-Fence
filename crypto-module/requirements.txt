@@ -1,0 +1,4 @@
+# Charm-Crypto must already be installed in the charm environment.
+gmssl>=3.2.1,<4
+# Compatible with the existing Python 3.7 charm environment.
+SQLAlchemy>=1.4.54,<2.0

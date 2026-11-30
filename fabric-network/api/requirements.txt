@@ -1,0 +1,6 @@
+fastapi>=0.115,<1
+uvicorn>=0.34,<1
+cryptography>=42,<46
+git+https://github.com/hyperledger/fabric-sdk-py.git@e9ecdf65f02f60832de9de3147c689ea241d3dc1
+
+python-multipart>=0.0.9,<1
