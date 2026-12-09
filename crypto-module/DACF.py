@@ -36,6 +36,7 @@ from charm.toolbox.secretutil import SecretUtil
 from charm.toolbox.node import OpType
 from charm.toolbox.ABEnc import *
 
+import random
 import re
 import time
 import os
@@ -52,10 +53,10 @@ import asyncio
 import logging
 import tempfile
 from contextlib import contextmanager, redirect_stdout
+from copy import deepcopy
 from io import StringIO
 from datetime import datetime
 from pathlib import Path
-from ca_governance import CAGovernance
 
 from gmssl.sm4 import CryptSM4, SM4_ENCRYPT, SM4_DECRYPT
 from sqlalchemy import (
@@ -69,6 +70,9 @@ from sqlalchemy.schema import CreateColumn
 
 
 debug = False
+PAIRING_CURVE = 'BN254'
+# Max length of the public double-Base64 encoding on the Charm/PBC backend.
+_PAIRING_ELEMENT_MAX_LENGTH = {'G1': 64, 'G2': 120, 'GT': 688}
 
 
 class DACFValidationError(ValueError):
@@ -85,25 +89,15 @@ class DACFIntegrityError(ValueError):
 
 class DACF():
 
-    def _activate(self):
-        global group, util
-        group = self.group
-        util = self.util
-
     def randomMessage(self):
-        self._activate()
         return self.group.random(GT)
 
     def exp(self, value):
-        self._activate()
         return self.group.init(ZR, value)
 
     def __init__(self, groupObj, verbose=False):
-        global util, group
         self.group = groupObj
         self.util = SecretUtil(groupObj, verbose)
-        group = groupObj
-        util = self.util
 
     # ============================================================
     # 属性处理函数
@@ -310,7 +304,7 @@ class DACF():
                 b"PAIRING|"
                 + str(obj.type).encode("utf-8")
                 + b"|"
-                + group.serialize(obj)
+                + self.group.serialize(obj)
             )
 
         elif isinstance(obj, dict):
@@ -480,13 +474,12 @@ class DACF():
     # ============================================================
 
     def GlobalSetup(self):
-        self._activate()
-        g1 = group.random(G1)
-        g2 = group.random(G2)
+        g1 = self.group.random(G1)
+        g2 = self.group.random(G2)
         egg = pair(g1, g2)
 
-        H = lambda x: group.hash(x, G2)
-        F = lambda x: group.hash(x, G2)
+        H = lambda x: self.group.hash(x, G2)
+        F = lambda x: self.group.hash(x, G2)
 
         gp = {
             'g1': g1,
@@ -503,13 +496,12 @@ class DACF():
     # ============================================================
 
     def AuthSetup(self, gp, name):
-        self._activate()
         if not isinstance(gp, dict) or not all(key in gp for key in ('g1', 'g2', 'egg', 'H', 'F')):
             raise DACFValidationError("Invalid global parameters.")
         if not isinstance(name, str) or not name.strip():
             raise DACFValidationError("Authority name is required.")
         """返回机构公钥 pk 和机构主私钥 msk。"""
-        alpha, y = group.random(), group.random()
+        alpha, y = self.group.random(), self.group.random()
 
         egga = gp['egg'] ** alpha
         gy = gp['g1'] ** y
@@ -544,10 +536,9 @@ class DACF():
             raise ValueError("time must not be empty.")
 
         # Charm 的 hash 接口对字符串/字节输入最稳定；返回值仍为 ZR。
-        return group.hash(str(timestamp), ZR)
+        return self.group.hash(str(timestamp), ZR)
 
     def KeyGenOne(self, gp, gid, msk, attr, time):
-        self._activate()
         """
         msk 是 AuthSetup 返回的机构主私钥；attr 是完整属性。
         time 是本次签发使用的时间戳。
@@ -556,7 +547,23 @@ class DACF():
             ROLE:STUDENT@UT
         """
 
-        if not isinstance(gp, dict) or not isinstance(msk, dict):
+        if not isinstance(gp, dict):
+            raise DACFValidationError("Invalid global parameters or master key.")
+        self._validate_master_key(msk)
+        if not isinstance(gid, str) or not gid:
+            raise DACFValidationError("User identifier is required.")
+        auth = self.getAuth(attr)
+        if msk['name'] != auth:
+            raise DACFValidationError("Attribute does not belong to authority.")
+
+        attr_name = self.getAttrName(attr)
+        timestamp_hash = self._hash_timestamp_to_zr(time)
+        authority_factor = self._keygen_authority_factor(gp, gp['H'](gid), msk)
+        return self._keygen_attribute(gp, gid, auth, attr, attr_name, time,
+                                      timestamp_hash, authority_factor)
+
+    def _validate_master_key(self, msk):
+        if not isinstance(msk, dict):
             raise DACFValidationError("Invalid global parameters or master key.")
         if set(msk) != {'name', 'alpha', 'y'}:
             raise DACFValidationError("Invalid master key structure.")
@@ -568,28 +575,20 @@ class DACF():
                 or not hasattr(msk['y'], 'type') or msk['y'].type != ZR
                 or not self.group.ismember(msk['y'])):
             raise DACFValidationError("Invalid master key elements.")
-        if not isinstance(gid, str) or not gid:
-            raise DACFValidationError("User identifier is required.")
-        auth = self.getAuth(attr)
 
-        if msk['name'] != auth:
-            raise DACFValidationError("Attribute does not belong to authority.")
+    def _keygen_authority_factor(self, gp, user_hash, msk):
+        return gp['g2'] ** msk['alpha'] * user_hash ** msk['y']
 
-        attr_name = self.getAttrName(attr)
-
-        # t = 随机 ZR 标量 × 时间戳哈希值；乘积类型仍为 Charm ZR。
-        timestamp_hash = self._hash_timestamp_to_zr(time)
-        random_scalar = group.random(ZR)
-        t = random_scalar * timestamp_hash
-
-        # 使用完整属性 attr 进行哈希，绑定具体属性值
-        K = gp['g2'] ** msk['alpha'] * gp['H'](gid) ** msk['y'] * gp['F'](attr) ** t
+    def _keygen_attribute(self, gp, gid, auth, attr, attr_name, time,
+                          timestamp_hash, authority_factor):
+        # Each attribute uses an independent random scalar and its full value.
+        t = self.group.random(ZR) * timestamp_hash
+        K = authority_factor * gp['F'](attr) ** t
         KP = gp['g1'] ** t
 
         partial_key_for_hash = {
             'gid': gid,
-            'auth': msk['name'],
-            # 'attr_full': attr,
+            'auth': auth,
             'attr_name': attr_name,
             'K': K,
             'KP': KP,
@@ -602,7 +601,7 @@ class DACF():
         # time 按要求作为输出字典的最后一个字段。
         partial_key = {
             'gid': gid,
-            'auth': msk['name'],
+            'auth': auth,
             'attr_name': attr_name,
             'K': K,
             'KP': KP,
@@ -617,7 +616,6 @@ class DACF():
     # ============================================================
 
     def KeyGen(self, gp, gid, authMskChain, attributes, time):
-        self._activate()
         """
         authMskChain 是机构名到机构主私钥 msk 的映射。
         attributes 是完整属性集合，time 是本次签发使用的时间戳。
@@ -649,41 +647,37 @@ class DACF():
         attrs = list(attributes)
         if len(attrs) != len(set(attrs)):
             raise DACFValidationError("Duplicate attributes are not allowed.")
-        for attr in attrs:
-            self.getAuth(attr)
-            self.getAttrName(attr)
-        attr_names_for_validation = [self.getAttrName(attr) for attr in attrs]
-        if len(attr_names_for_validation) != len(set(attr_names_for_validation)):
+        parsed_attrs = [(attr, self.getAuth(attr), self.getAttrName(attr)) for attr in attrs]
+        attr_names = {name for _, _, name in parsed_attrs}
+        if len(attr_names) != len(attrs):
             raise DACFValidationError("Duplicate attribute names are not allowed.")
-        missing = {self.getAuth(attr) for attr in attrs} - set(authMskChain)
+        authorities = dict.fromkeys(auth for _, auth, _ in parsed_attrs)
+        missing = authorities.keys() - authMskChain.keys()
         if missing:
             raise DACFValidationError("Unknown authority: %s" % ', '.join(sorted(missing)))
 
-        sks = {}
-        attr_names = set()
-        
+        if not isinstance(gp, dict):
+            raise DACFValidationError("Invalid global parameters or master key.")
+        for auth in authorities:
+            msk = authMskChain[auth]
+            self._validate_master_key(msk)
+            if msk['name'] != auth:
+                raise DACFValidationError("Attribute does not belong to authority.")
 
-        for attr in attrs:
-            auth = self.getAuth(attr)
-            attr_name = self.getAttrName(attr)
-
-            sk = self.KeyGenOne(gp, gid, authMskChain[auth], attr, time)
-            if sk is not None:
-                sks[attr_name] = sk
-                attr_names.add(attr_name)
-
+        timestamp_hash = self._hash_timestamp_to_zr(time)
+        user_hash = gp['H'](gid)
+        authority_factors = {
+            auth: self._keygen_authority_factor(gp, user_hash, authMskChain[auth])
+            for auth in authorities
+        }
+        sks = {
+            attr_name: self._keygen_attribute(gp, gid, auth, attr, attr_name, time,
+                                             timestamp_hash, authority_factors[auth])
+            for attr, auth, attr_name in parsed_attrs
+        }
         access_pass = self.aggregatePartialAttributeKeyHashes(
-            [
-                (attr_name, partial_key['PartialAttributeKeyHash'])
-                for attr_name, partial_key in sks.items()
-            ]
+            [(name, key['PartialAttributeKeyHash']) for name, key in sks.items()]
         )
-        # print("access_pass",type(access_pass))
-        
-        
-
-        if not sks or len(sks) != len(attrs):
-            raise DACFValidationError("Could not generate all requested attributes.")
         return {
             'gid': gid,
             'attr_names': attr_names,
@@ -705,7 +699,6 @@ class DACF():
     # ============================================================
 
     def Encrypt(self, gp, pks, message, policy_str):
-        self._activate()
         """
         调用形式：
 
@@ -748,18 +741,18 @@ class DACF():
                     or policy_name != policy_name.strip()
                     or policy_str.count('(') != policy_str.count(')')):
                 raise ValueError
-            policy = util.createPolicy(policy_name)
+            policy = self.util.createPolicy(policy_name)
         except Exception as error:
             if isinstance(error, DACFValidationError):
                 raise
             raise DACFValidationError("Invalid access policy.") from error
 
-        s = group.random()
-        w = group.init(ZR, 0)
+        s = self.group.random()
+        w = self.group.init(ZR, 0)
 
         # 1. 提取原始完整属性列表
         # 2. 转换成属性名策略，返回结果中使用 policy_name 字段
-        a_list = util.getAttributeList(policy)
+        a_list = self.util.getAttributeList(policy)
 
         if len(full_attrs_ordered) != len(a_list) or any(
                 self.getAuth(attr) not in pks for attr in full_attrs_ordered):
@@ -769,8 +762,8 @@ class DACF():
             )
 
         # 4. 秘密共享
-        secretShares = util.calculateSharesDict(s, policy)
-        zeroShares = util.calculateSharesDict(w, policy)
+        secretShares = self.util.calculateSharesDict(s, policy)
+        zeroShares = self.util.calculateSharesDict(w, policy)
 
         C0 = message * (gp['egg'] ** s)
 
@@ -785,7 +778,7 @@ class DACF():
             if auth not in pks:
                 raise DACFValidationError("Authority public key not found: %s" % auth)
 
-            tx = group.random()
+            tx = self.group.random()
 
             C1[i] = gp['egg'] ** secretShares[i] * pks[auth]['egga'] ** tx
             C2[i] = gp['g1'] ** (-tx)
@@ -817,7 +810,6 @@ class DACF():
         HybridDecrypt supplies the SM4 envelope authenticator. Without key_check,
         retain the original first-name-matching-branch behavior for raw GT callers.
         """
-        self._activate()
         if key_check is not None and not callable(key_check):
             raise TypeError('key_check must be callable.')
         if not isinstance(gp, dict) or not isinstance(sk_chain, dict) or not isinstance(ct, dict):
@@ -860,14 +852,14 @@ class DACF():
                                for name in ('C1', 'C2', 'C3', 'C4'))):
                 raise DACFValidationError("Ciphertext elements are invalid.")
             self.validatePolicy(ct['policy_name'], full=False)
-            policy = util.createPolicy(ct['policy_name'])
-            z = util.getCoefficients(policy)
+            policy = self.util.createPolicy(ct['policy_name'])
+            z = self.util.getCoefficients(policy)
         except DACFValidationError:
             raise
         except Exception as error:
             raise DACFValidationError("Ciphertext elements are invalid.") from error
 
-        pruned_list = util.prune(policy, sk_chain['attr_names'])
+        pruned_list = self.util.prune(policy, sk_chain['attr_names'])
 
         if pruned_list == False:
             raise DACFAccessDenied("User attributes do not satisfy the policy.")
@@ -904,7 +896,7 @@ class DACF():
             return contributions[y]
 
         if key_check is None:
-            B = group.init(GT, 1)
+            B = self.group.init(GT, 1)
             for node in pruned_list:
                 B *= leaf_contribution(node)
             return ct['C0'] / B
@@ -1557,6 +1549,203 @@ def HybridDecrypt(groupObj, scheme, gp, user_key, hybrid_ct, db_path=None, outpu
 
 
 # ============================================================
+# CA election simulation
+# ============================================================
+
+class CAGovernance:
+    """Raft-inspired election simulation of trusted logical AAs, without networking."""
+
+    MAX_ADVANCE_MS = 60000
+
+    def __init__(self, authorities, timestamp=0, election_timeout_min_ms=100,
+                 election_timeout_max_ms=500, heartbeat_interval_ms=50, rng=None):
+        if (not isinstance(authorities, (list, tuple)) or not 2 <= len(authorities) <= 64
+                or any(not isinstance(name, str) or not re.fullmatch(r'[A-Za-z0-9_.-]{1,128}', name)
+                       for name in authorities) or len(set(authorities)) != len(authorities)):
+            raise ValueError('authorities must contain 2 to 64 distinct valid AA names.')
+        self._integer(timestamp, 'time', 0)
+        self._integer(election_timeout_min_ms, 'election_timeout_min_ms', 100)
+        self._integer(election_timeout_max_ms, 'election_timeout_max_ms', 100)
+        self._integer(heartbeat_interval_ms, 'heartbeat_interval_ms', 1)
+        if not (heartbeat_interval_ms < election_timeout_min_ms
+                < election_timeout_max_ms <= 500):
+            raise ValueError('Require heartbeat < min timeout < max timeout <= 500ms.')
+        self.rng = rng or random.SystemRandom()
+        self.state = {'version': 2, 'time': timestamp, 'authorities': sorted(authorities),
+                      'election_timeout_min_ms': election_timeout_min_ms,
+                      'election_timeout_max_ms': election_timeout_max_ms,
+                      'heartbeat_interval_ms': heartbeat_interval_ms, 'nodes': {},
+                      'event_sequence': 0, 'recent_events': []}
+        self.events = []
+        self.events_truncated = False
+        for name in self.state['authorities']:
+            self.state['nodes'][name] = {'role': 'AA', 'term': 0, 'voted_for': None,
+                                        'votes': [], 'online': True,
+                                        'election_deadline': self._deadline(),
+                                        'heartbeat_due': None}
+
+    @staticmethod
+    def _integer(value, label, minimum):
+        if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
+            raise ValueError('%s must be an integer >= %d.' % (label, minimum))
+
+    @classmethod
+    def restore(cls, state, rng=None):
+        if state.get('version') != 2:
+            raise ValueError('Unsupported CA simulation state version.')
+        result = cls.__new__(cls)
+        result.state = deepcopy(state)
+        result.state.setdefault('event_sequence', 0)
+        result.state.setdefault('recent_events', [])
+        result.rng = rng or random.SystemRandom()
+        result.events = []
+        result.events_truncated = False
+        return result
+
+    @property
+    def quorum(self):
+        return len(self.state['authorities']) // 2 + 1
+
+    def _deadline(self):
+        return self.state['time'] + self.rng.randint(
+            self.state['election_timeout_min_ms'], self.state['election_timeout_max_ms'])
+
+    def _emit(self, kind, **fields):
+        event = dict(time=self.state['time'], type=kind, **fields)
+        self.events.append(event)
+        if kind != 'heartbeat':
+            self.state['event_sequence'] += 1
+            self.state['recent_events'].append(dict(event, sequence=self.state['event_sequence']))
+            if len(self.state['recent_events']) > 60:
+                self.state['recent_events'].pop(0)
+        if len(self.events) > 256:
+            self.events.pop(0)
+            self.events_truncated = True
+
+    def _follow(self, node, term):
+        if term > node['term']:
+            node['term'] = term
+            node['voted_for'] = None
+        node['role'] = 'AA'
+        node['votes'] = []
+        node['heartbeat_due'] = None
+
+    def _request_vote(self, voter_name, candidate_name, term):
+        voter = self.state['nodes'][voter_name]
+        if not voter['online']:
+            return False
+        if term > voter['term']:
+            self._follow(voter, term)
+        if term < voter['term'] or voter['voted_for'] not in (None, candidate_name):
+            return False
+        voter['voted_for'] = candidate_name
+        voter['election_deadline'] = self._deadline()
+        self._emit('vote', voter=voter_name, candidate=candidate_name, term=term)
+        return True
+
+    def _heartbeat(self, leader_name):
+        leader = self.state['nodes'][leader_name]
+        for name, node in self.state['nodes'].items():
+            if name == leader_name or not node['online']:
+                continue
+            if node['term'] > leader['term']:
+                self._follow(leader, node['term'])
+                leader['election_deadline'] = self._deadline()
+                self._emit('step_down', authority=leader_name, term=leader['term'])
+                return
+            self._follow(node, leader['term'])
+            node['election_deadline'] = self._deadline()
+        leader['heartbeat_due'] = self.state['time'] + self.state['heartbeat_interval_ms']
+        self._emit('heartbeat', authority=leader_name, term=leader['term'])
+
+    def _elections(self, due):
+        # Simultaneous expirations all self-vote before any requests arrive.
+        # A split vote therefore requires another timeout and a higher term.
+        requests = []
+        for name in due:
+            node = self.state['nodes'][name]
+            node['role'] = 'candidate'
+            node['term'] += 1
+            node['voted_for'] = name
+            node['votes'] = [name]
+            node['election_deadline'] = self._deadline()
+            requests.append((name, node['term']))
+            self._emit('candidate', authority=name, term=node['term'])
+        for name, term in requests:
+            candidate = self.state['nodes'][name]
+            for voter_name, voter in self.state['nodes'].items():
+                if candidate['role'] != 'candidate' or candidate['term'] != term:
+                    break
+                if voter_name == name or not voter['online']:
+                    continue
+                granted = self._request_vote(voter_name, name, term)
+                if voter['term'] > candidate['term']:
+                    self._follow(candidate, voter['term'])
+                    candidate['election_deadline'] = self._deadline()
+                    break
+                if granted:
+                    candidate['votes'].append(voter_name)
+            if (candidate['role'] == 'candidate' and candidate['term'] == term
+                    and len(candidate['votes']) >= self.quorum):
+                candidate['role'] = 'CA'
+                self._emit('elected', authority=name, term=term, votes=list(candidate['votes']))
+                self._heartbeat(name)
+
+    def Genca(self, timestamp):
+        """Advance virtual milliseconds and return the elected CA or None."""
+        self._integer(timestamp, 'time', 0)
+        if timestamp < self.state['time'] or timestamp - self.state['time'] > self.MAX_ADVANCE_MS:
+            raise ValueError('time must be monotonic and advance at most 60000ms per request.')
+        while True:
+            active = [(name, node) for name, node in self.state['nodes'].items() if node['online']]
+            deadlines = [node['heartbeat_due'] if node['role'] == 'CA'
+                         else node['election_deadline'] for _, node in active]
+            if not deadlines or min(deadlines) > timestamp:
+                break
+            self.state['time'] = min(deadlines)
+            for name, node in active:
+                if node['role'] == 'CA' and node['heartbeat_due'] <= self.state['time']:
+                    self._heartbeat(name)
+            due = [name for name, node in active if node['role'] != 'CA'
+                   and node['election_deadline'] <= self.state['time']]
+            self._elections(due)
+        self.state['time'] = timestamp
+        return self.snapshot()['CA']
+
+    def set_online(self, name, online):
+        if name not in self.state['nodes'] or not isinstance(online, bool):
+            raise ValueError('authority must be a registered AA and online must be boolean.')
+        node = self.state['nodes'][name]
+        if node['online'] == online:
+            return
+        node['online'] = online
+        self._follow(node, node['term'])  # A simulated restart preserves the term's vote.
+        node['election_deadline'] = self._deadline()
+        self._emit('online' if online else 'offline', authority=name)
+        if online:
+            for leader_name, leader in self.state['nodes'].items():
+                if leader['online'] and leader['role'] == 'CA':
+                    self._heartbeat(leader_name)
+                    break
+
+    def snapshot(self):
+        online = sum(node['online'] for node in self.state['nodes'].values())
+        leaders = [name for name, node in self.state['nodes'].items()
+                   if node['online'] and node['role'] == 'CA']
+        ca = leaders[0] if len(leaders) == 1 and online >= self.quorum else None
+        return {'mode': 'simulation', 'time': self.state['time'], 'CA': ca,
+                'term': max(node['term'] for node in self.state['nodes'].values()),
+                'quorum': self.quorum, 'quorum_available': online >= self.quorum,
+                'authorities': list(self.state['authorities']),
+                'election_timeout_min_ms': self.state['election_timeout_min_ms'],
+                'election_timeout_max_ms': self.state['election_timeout_max_ms'],
+                'heartbeat_interval_ms': self.state['heartbeat_interval_ms'],
+                'nodes': deepcopy(self.state['nodes']), 'events': deepcopy(self.events),
+                'recent_events': deepcopy(self.state['recent_events']),
+                'events_truncated': self.events_truncated}
+
+
+# ============================================================
 # Persistent HTTP API
 # ============================================================
 
@@ -1642,7 +1831,7 @@ class _ApiService:
         self.ca_clock_task = None
         self.ca_clock_wake = None
         os.chmod(str(self.data_dir), 0o700)
-        self.group = PairingGroup('MNT224')
+        self.group = PairingGroup(PAIRING_CURVE)
         self.scheme = None
         self.gp = None
         self.gp_creator_ca = None
@@ -1792,7 +1981,7 @@ def _decode_decryption_request(service, body):
     """Validate public JSON before importing any untrusted Charm elements.
 
     Never feed storage markers or arbitrary bytes to the native deserializer.
-    This wire format uses compressed MNT224 elements exported by _api_value.
+    This wire format uses compressed pairing group elements exported by _api_value.
     The caller holds service.lock throughout validation and cryptographic work.
     """
     elements = []
@@ -1820,7 +2009,8 @@ def _decode_decryption_request(service, body):
     def element(value, kind, label):
         fields(value, ('group', 'encoding', 'value'), label)
         if (value['group'] != kind or value['encoding'] != 'charm-base64'
-                or not isinstance(value['value'], str) or len(value['value']) > 512):
+                or not isinstance(value['value'], str)
+                or len(value['value']) > _PAIRING_ELEMENT_MAX_LENGTH[kind]):
             raise _HttpError(422, label + ' has an invalid group encoding.')
         try:
             raw = base64.b64decode(value['value'], validate=True)
@@ -1892,9 +2082,9 @@ def _decode_decryption_request(service, body):
             continue
         try:
             value = service.group.deserialize(raw)
-            # Charm/PBC's ismember reports False even for generated MNT224 G2
-            # elements. Check canonical encoding and prime-order subgroup for
-            # every type instead; ismember provides an additional G1/GT check.
+            # Charm/PBC's ismember can reject generated G2 elements. Check
+            # canonical encoding and subgroup for all types, with an additional
+            # ismember check for G1 and GT.
             if (value.type != kinds[kind] or service.group.serialize(value) != raw
                     or value ** service.group.order() != service.group.init(kinds[kind], 1)
                     or (kind != 'G2' and not service.group.ismember(value))):
@@ -1934,7 +2124,8 @@ def _decryption_schemas(timestamp):
     digest = {'type': 'string', 'pattern': '^[0-9a-f]{64}$'}
     result = {kind + 'Element': obj({'group': {'type': 'string', 'enum': [kind]},
         'encoding': {'type': 'string', 'enum': ['charm-base64']},
-        'value': {'type': 'string', 'maxLength': 512}}) for kind in ('G1', 'G2', 'GT')}
+        'value': {'type': 'string', 'maxLength': max_length}})
+        for kind, max_length in _PAIRING_ELEMENT_MAX_LENGTH.items()}
     result['PartialAttributeKey'] = obj({'gid': {'type': 'string', 'minLength': 1},
         'auth': {'type': 'string'}, 'attr_name': {'type': 'string'}, 'K': ref('G2Element'),
         'KP': ref('G1Element'), 'PartialAttributeKeyHash': digest, 'time': timestamp})
@@ -2141,7 +2332,7 @@ def create_app(data_dir=None, max_bytes=None, cors_origins=None, legacy_setup=Fa
                     service._meta_put(conn, 'instance_creator_ca', creator)
                 service.scheme = scheme
                 service.instance_creator_ca = creator
-        return {'curve': 'MNT224', 'verbose': False,
+        return {'curve': PAIRING_CURVE, 'verbose': False,
                 'serialization': 'dacf-json-v1'}
 
     @app.post('/v1/algorithm/global-setup')
@@ -2461,7 +2652,7 @@ def create_app(data_dir=None, max_bytes=None, cors_origins=None, legacy_setup=Fa
 
 def main():
     """Run the local DACF algorithm demonstration."""
-    group_obj = PairingGroup('MNT224')
+    group_obj = PairingGroup(PAIRING_CURVE)
     scheme = DACF(group_obj)
     gp_obj = scheme.GlobalSetup()
     pk, msk = scheme.AuthSetup(gp_obj, 'UT')

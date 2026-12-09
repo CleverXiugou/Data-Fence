@@ -258,7 +258,7 @@ Content-Type: application/json
 
 ### 接口作用
 
-类的实例化并返回当前服务的曲线和序列化配置，对应 `PairingGroup("MNT224")` 和 `DACF(groupObj, verbose=False)`。
+类的实例化并返回当前服务的曲线和序列化配置，对应 `PairingGroup("BN254")` 和 `DACF(groupObj, verbose=False)`。
 
 服务启动时建立并恢复算法运行环境；此接口只返回 `curve`、`verbose`、`serialization`。
 
@@ -285,14 +285,14 @@ POST /v1/algorithm/instance
 
 | 字段 | JSON 类型 | 含义 | 用途 |
 | --- | --- | --- | --- |
-| `curve` | string | 当前曲线参数名称，固定 MNT224 | 供算法对接方核对运行环境 |
+| `curve` | string | 当前曲线参数名称，固定 BN254 | 供算法对接方核对运行环境 |
 | `verbose` | boolean | 当前调试开关，固定 false | 状态说明 |
 | `serialization` | string | 返回数据的编码格式版本，固定 `dacf-json-v1` | 供对接方识别数据格式 |
 
 
 ```json
 {
-  "curve":"MNT224",
+  "curve":"BN254",
   "verbose":false,
   "serialization":"dacf-json-v1"
 }

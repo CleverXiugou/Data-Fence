@@ -1,0 +1,11 @@
+.git
+**/.venv
+**/__pycache__
+**/.pytest_cache
+**/.state
+fabric-network/organizations
+fabric-network/channel-artifacts
+fabric-network/packages
+fabric-network/chaincode/vendor
+*.log
+*.tar.gz

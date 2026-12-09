@@ -8,5 +8,4 @@ cd "$ROOT_DIR"
 printf 'Sudo access is needed to remove root-owned Fabric CA archives.\n'
 sudo -v
 
-python3 release/setup_fresh_dev.py --reset --manual-init --purge-previous-state
-exec python3 release/restart_service.py --background
+exec bash deploy/single-server/admin.sh setup --reset --manual-init --purge-previous-state

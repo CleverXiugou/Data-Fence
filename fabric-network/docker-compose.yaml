@@ -1,5 +1,3 @@
-version: "3.8"
-
 networks:
   fabric_mvp:
     name: fabric_mvp
@@ -12,6 +10,7 @@ services:
   ca_org1:
     container_name: fabric-mvp-ca-org1
     image: hyperledger/fabric-ca:1.5.21
+    restart: unless-stopped
     networks: [fabric_mvp]
     ports:
       - "127.0.0.1:17054:7054"
@@ -27,6 +26,7 @@ services:
   orderer:
     container_name: fabric-mvp-orderer
     image: hyperledger/fabric-orderer:2.5.16
+    restart: unless-stopped
     networks:
       fabric_mvp:
         aliases:
@@ -34,7 +34,7 @@ services:
     ports:
       - "127.0.0.1:17050:7050"
       - "127.0.0.1:17053:7053"
-      - "${ORDERER_BIND_IP:-0.0.0.0}:7050:7050"
+      - "${ORDERER_BIND_IP:-127.0.0.1}:7050:7050"
     environment:
       ORDERER_GENERAL_LISTENADDRESS: 0.0.0.0
       ORDERER_GENERAL_LISTENPORT: "7050"
@@ -63,11 +63,12 @@ services:
   peer0_org1:
     container_name: fabric-mvp-peer0-org1
     image: hyperledger/fabric-peer:2.5.16
+    restart: unless-stopped
     networks: [fabric_mvp]
     ports:
-      - "17051:7051"
-      - "17052:7052"
-      - "27051:9444"
+      - "${PEER_BIND_IP:-127.0.0.1}:17051:7051"
+      - "127.0.0.1:17052:7052"
+      - "127.0.0.1:27051:9444"
     environment:
       CORE_PEER_ID: peer0.org1.example.com
       CORE_PEER_ADDRESS: peer0.org1.example.com:7051

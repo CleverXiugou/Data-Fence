@@ -15,53 +15,49 @@ Data-Fence 是一个基于 DACF 和 Hyperledger Fabric 的数据加密与访问�
 | [`release/`](release/) | FastAPI 统一入口、密钥和文件业务流程、本地启动脚本。 |
 | [`fabric-network/`](fabric-network/) | Fabric 网络配置、Go 链码、Python Fabric 接入层。 |
 | [`crypto-module/`](crypto-module/) | DACF 属性加密、SM4 混合加解密，以及单进程内的属性权威选举模拟。 |
+| [`deploy/single-server/`](deploy/single-server/) | 单机 Docker Compose 部署和一键迁移脚本。 |
 | [`deploy/two-server/`](deploy/two-server/) | 双机演示的 Docker Compose 和 systemd 配置模板。 |
 | [`docs/`](docs/) | 接口契约、部署手册和算法参数说明。 |
 
 ## 本地运行
 
-以下命令从仓库根目录执行。开发环境使用 Ubuntu（支持 WSL 2）、Python 3.12、Git、`curl` 及 Docker Compose v2。运行链码测试另需 Go 1.22 或兼容版本。
+以下命令从仓库根目录执行。主机需要 Ubuntu（支持 WSL 2）、Docker Engine 及 Docker Compose v2。FastAPI 的 Python、Charm、PBC、Fabric SDK 和管理脚本运行环境都由 Docker 镜像提供。Fabric CLI 管理命令也在工具容器中执行。
 
-### 1. 安装 Python 依赖
+### 1. 准备 Docker 镜像
 
-```bash
-python3 -m venv fabric-network/.venv
-fabric-network/.venv/bin/python -m pip install -r release/requirements.txt
-```
-
-### 2. 准备 Fabric
-
-准备包含 `bin/` 和 `config/` 的 Fabric Samples 目录。`bin/` 需要有 `peer`、`configtxgen`、`osnadmin`、`cryptogen` 和 `fabric-ca-client`。将本地部署脚本中的 `SAMPLES` 和 `SAMPLES_DIR` 改为该目录的绝对路径。相关脚本为 [setup_fresh_dev.py](release/setup_fresh_dev.py) 和 [bootstrap.sh](fabric-network/scripts/bootstrap.sh)。
-
-将脚本所需的镜像准备到本地 Docker 中。
+Fabric 管理工具在 `hyperledger/fabric-tools:2.5.16` 和 `hyperledger/fabric-ca:1.5.21` 容器中执行，项目无需安装或挂载 Fabric Samples 目录。将所需 Fabric 镜像准备到 Docker 中。
 
 ```bash
 docker pull hyperledger/fabric-ca:1.5.21
+docker pull hyperledger/fabric-tools:2.5.16
 docker pull hyperledger/fabric-orderer:2.5.16
 docker pull hyperledger/fabric-peer:2.5.16
 docker pull hyperledger/fabric-ccenv:2.5
 docker pull hyperledger/fabric-baseos:2.5
 ```
 
-### 3. 部署并启动统一 API
+API 镜像和管理镜像在首次初始化时由 Compose/管理脚本构建。构建过程需要访问 apt、PyPI、Fabric SDK Git 源和 PBC 源码地址。
 
-首次部署将创建本地 Fabric 网络、通道和链码配置，并预留手动初始化算法的步骤。
+### 2. 初始化网络并启动整套 Docker 服务
+
+首次部署会创建 Fabric 证书、账本、通道和链码，构建 FastAPI/Charm 镜像，在容器中执行算法初始化，并启动整套 Compose 服务。
 
 ```bash
-python3 release/setup_fresh_dev.py --manual-init
-source release/.state/fresh-dev.env
-bash release/start_all.sh
+bash deploy/single-server/admin.sh setup
 ```
 
-API 默认监听 `127.0.0.1:8000`。启动后可打开 [Swagger UI](http://127.0.0.1:8000/docs) 或查看 [OpenAPI JSON](http://127.0.0.1:8000/openapi.json)。
+API 默认监听 `0.0.0.0:8000`。启动后可打开 [Swagger UI](http://127.0.0.1:8000/docs) 或查看 [OpenAPI JSON](http://127.0.0.1:8000/openapi.json)。需要手动初始化算法时，执行 `bash deploy/single-server/admin.sh setup --manual-init`，API 容器仍会启动并等待初始化请求。
 
-按顺序调用 `POST /v1/algorithm/genca`、`POST /v1/algorithm/instance`、`POST /v1/algorithm/global-setup` 和 `POST /v1/algorithm/auth-setup`。先通过 `genca` 初始化属性权威名单并确认中央权威已选出。`instance` 和 `global-setup` 使用空请求体。完成所需的属性权威初始化后，即可按文档走身份绑定、属性登记、密钥签发和文件加解密流程。[统一 API 说明](docs/DACF接口文档.md#1-接口范围与统一编号)
+使用 `--manual-init` 后，按顺序调用 `POST /v1/algorithm/genca`、`POST /v1/algorithm/instance`、`POST /v1/algorithm/global-setup` 和 `POST /v1/algorithm/auth-setup`。[统一 API 说明](docs/DACF接口文档.md#1-接口范围与统一编号)
 
 ### 日常启动与重置
 
-- **使用现有数据启动 API**　运行 `source release/.state/fresh-dev.env && bash release/start_all.sh`。
-- **后台重启 API**　运行 `python3 release/restart_service.py --background`。
-- **从空白测试环境开始**　运行 `bash release/reset_and_start.sh`。脚本会删除本地开发账本和旧开发状态，重新部署 Fabric 并在后台启动 API。随后手动执行算法初始化。
+- **查看服务状态**　运行 `bash deploy/single-server/compose.sh ps`。
+- **停止整套服务**　运行 `bash deploy/single-server/compose.sh stop`。
+- **重新启动整套服务**　运行 `bash deploy/single-server/compose.sh start`。
+- **查看 API 日志**　运行 `bash deploy/single-server/compose.sh logs --tail 100 data_fence_api`。
+- **重置开发网络**　运行 `bash deploy/single-server/admin.sh setup --reset`。该操作会重建开发账本和证书。
+- **升级链码**　运行 `bash deploy/single-server/admin.sh chaincode-upgrade`。
 
 ## 测试
 
@@ -74,5 +70,6 @@ python3 fabric-network/tests/chaincode/run.py
 ## 文档
 
 - [统一 HTTP 接口文档](docs/DACF接口文档.md)
+- [单服务器部署模板](deploy/single-server/README.md)
 - [双机演示部署手册](docs/DACF部署文档.md)
 - [DACF 算法参数说明](docs/算法说明.md)

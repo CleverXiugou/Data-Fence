@@ -1,0 +1,51 @@
+services:
+  data_fence_api:
+    build:
+      context: ..
+      dockerfile: deploy/single-server/api.Dockerfile
+    image: data-fence-api:local
+    container_name: data-fence-api
+    restart: unless-stopped
+    user: "${DATA_FENCE_UID:-1000}:${DATA_FENCE_GID:-1000}"
+    network_mode: host
+    depends_on:
+      ca_org1:
+        condition: service_started
+      orderer:
+        condition: service_started
+      peer0_org1:
+        condition: service_started
+    environment:
+      HOST: 0.0.0.0
+      PORT: "8000"
+      DACF_DATA_DIR: /data
+      FABRIC_CA_URL: https://localhost:17054
+      FABRIC_CA_NAME: ca-org1
+      FABRIC_CA_CERT: /app/fabric-network/organizations/fabric-ca/org1/ca-cert.pem
+      FABRIC_CA_REGISTRAR_ID: admin
+      FABRIC_CA_REGISTRAR_SECRET: adminpw
+      FABRIC_ADMIN_IDENTITY: Admin@org1.example.com
+      FABRIC_ADMIN_MSP_ID: Org1MSP
+      FABRIC_ADMIN_MSP_DIR: /app/fabric-network/organizations/peerOrganizations/org1.example.com/users/Admin@org1.example.com/msp
+      FABRIC_PEER_NAME: peer0.org1.example.com
+      FABRIC_PEER_URL: localhost:17051
+      FABRIC_PEER_TLS_CA: /app/fabric-network/organizations/peerOrganizations/org1.example.com/peers/peer0.org1.example.com/tls/ca.crt
+      FABRIC_ORDERER_NAME: orderer.example.com
+      FABRIC_ORDERER_URL: localhost:17050
+      FABRIC_ORDERER_TLS_CA: /app/fabric-network/organizations/ordererOrganizations/example.com/orderers/orderer.example.com/tls/ca.crt
+      FABRIC_WALLET_DIR: /app/fabric-network/.state/wallet
+      FABRIC_SDK_PROFILE: /app/fabric-network/.state/fabric-sdk-network.json
+    volumes:
+      - ./organizations:/app/fabric-network/organizations:ro
+      - ./.state:/app/fabric-network/.state
+      - ${DACF_DATA_DIR_HOST:-../release/.state/dacf-service}:/data
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 60s
