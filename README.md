@@ -15,49 +15,25 @@ Data-Fence 是一个基于 DACF 和 Hyperledger Fabric 的数据加密与访问�
 | [`release/`](release/) | FastAPI 统一入口、密钥和文件业务流程、本地启动脚本。 |
 | [`fabric-network/`](fabric-network/) | Fabric 网络配置、Go 链码、Python Fabric 接入层。 |
 | [`crypto-module/`](crypto-module/) | DACF 属性加密、SM4 混合加解密，以及单进程内的属性权威选举模拟。 |
-| [`deploy/single-server/`](deploy/single-server/) | 单机 Docker Compose 部署和一键迁移脚本。 |
-| [`deploy/two-server/`](deploy/two-server/) | 双机演示的 Docker Compose 和 systemd 配置模板。 |
+| [`deploy/single-server/`](deploy/single-server/) | 单机 Docker 部署的启动、停止和重置脚本。 |
 | [`docs/`](docs/) | 接口契约、部署手册和算法参数说明。 |
 
-## 本地运行
+## 单机运行
 
-以下命令从仓库根目录执行。主机需要 Ubuntu（支持 WSL 2）、Docker Engine 及 Docker Compose v2。FastAPI 的 Python、Charm、PBC、Fabric SDK 和管理脚本运行环境都由 Docker 镜像提供。Fabric CLI 管理命令也在工具容器中执行。
-
-### 1. 准备 Docker 镜像
-
-Fabric 管理工具在 `hyperledger/fabric-tools:2.5.16` 和 `hyperledger/fabric-ca:1.5.21` 容器中执行，项目无需安装或挂载 Fabric Samples 目录。将所需 Fabric 镜像准备到 Docker 中。
+主机需要 Ubuntu（支持 WSL 2）、Docker Engine 和 Docker Compose v2。从仓库根目录执行：
 
 ```bash
-docker pull hyperledger/fabric-ca:1.5.21
-docker pull hyperledger/fabric-tools:2.5.16
-docker pull hyperledger/fabric-orderer:2.5.16
-docker pull hyperledger/fabric-peer:2.5.16
-docker pull hyperledger/fabric-ccenv:2.5
-docker pull hyperledger/fabric-baseos:2.5
+bash deploy/single-server/start.sh
 ```
 
-API 镜像和管理镜像在首次初始化时由 Compose/管理脚本构建。构建过程需要访问 apt、PyPI、Fabric SDK Git 源和 PBC 源码地址。
+首次启动会准备 Fabric 证书和通道，并启动命名为 `data-fence-*` 的 CA、Peer、Orderer、`data-fence-contract` 链码服务和 FastAPI 容器。Fabric 链码名为 `data-fence-contract`，身份绑定 HTTP API 路径仍为 `/api/v1/identity-bindings`。链码以 Fabric CCAAS 模式运行，所有服务由一个 Compose 项目管理，镜像固定使用 `linux/amd64`。在本机 WSL 使用 Windows 浏览器时，可打开 [Swagger UI](http://127.0.0.1:18010/docs)。在 Linux 服务器上使用 `http://服务器IP:8000/docs`。按 `genca`、`instance`、`global-setup`、`auth-setup` 的顺序手动初始化 DACF。
 
-### 2. 初始化网络并启动整套 Docker 服务
+- `bash deploy/single-server/stop.sh` 停止整套服务并保留数据。
+- `bash deploy/single-server/reset.sh` 停止整套服务并删除账本、钱包、证书及 DACF 数据。随后手动执行 `start.sh`，再重新初始化 DACF。
 
-首次部署会创建 Fabric 证书、账本、通道和链码，构建 FastAPI/Charm 镜像，在容器中执行算法初始化，并启动整套 Compose 服务。
+本地混合开发可为这三个脚本加上 `--hybrid`。API 直接运行在 WSL 的 Python 虚拟环境里，Fabric 仍由 Docker 运行。
 
-```bash
-bash deploy/single-server/admin.sh setup
-```
-
-API 默认监听 `0.0.0.0:8000`。启动后可打开 [Swagger UI](http://127.0.0.1:8000/docs) 或查看 [OpenAPI JSON](http://127.0.0.1:8000/openapi.json)。需要手动初始化算法时，执行 `bash deploy/single-server/admin.sh setup --manual-init`，API 容器仍会启动并等待初始化请求。
-
-使用 `--manual-init` 后，按顺序调用 `POST /v1/algorithm/genca`、`POST /v1/algorithm/instance`、`POST /v1/algorithm/global-setup` 和 `POST /v1/algorithm/auth-setup`。[统一 API 说明](docs/DACF接口文档.md#1-接口范围与统一编号)
-
-### 日常启动与重置
-
-- **查看服务状态**　运行 `bash deploy/single-server/compose.sh ps`。
-- **停止整套服务**　运行 `bash deploy/single-server/compose.sh stop`。
-- **重新启动整套服务**　运行 `bash deploy/single-server/compose.sh start`。
-- **查看 API 日志**　运行 `bash deploy/single-server/compose.sh logs --tail 100 data_fence_api`。
-- **重置开发网络**　运行 `bash deploy/single-server/admin.sh setup --reset`。该操作会重建开发账本和证书。
-- **升级链码**　运行 `bash deploy/single-server/admin.sh chaincode-upgrade`。
+[单机部署与手动初始化说明](deploy/single-server/README.md)
 
 ## 测试
 
@@ -71,5 +47,4 @@ python3 fabric-network/tests/chaincode/run.py
 
 - [统一 HTTP 接口文档](docs/DACF接口文档.md)
 - [单服务器部署模板](deploy/single-server/README.md)
-- [双机演示部署手册](docs/DACF部署文档.md)
 - [DACF 算法参数说明](docs/算法说明.md)

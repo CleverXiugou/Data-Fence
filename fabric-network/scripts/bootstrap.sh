@@ -33,7 +33,7 @@ wait_tcp() {
     fi
     sleep 1
   done
-  docker compose --project-name fabric-mvp --file "$ROOT_DIR/docker-compose.yaml" logs --tail=80 "$label" >&2 || true
+  docker compose --project-name data-fence --file "$ROOT_DIR/docker-compose.yaml" logs --tail=80 "$label" >&2 || true
   fail "等待 $label ($host:$port) 超时"
 }
 
@@ -45,7 +45,7 @@ wait_peer() {
     fi
     sleep 1
   done
-  docker compose --project-name fabric-mvp --file "$ROOT_DIR/docker-compose.yaml" logs --tail=80 peer0_org1 >&2 || true
+  docker compose --project-name data-fence --file "$ROOT_DIR/docker-compose.yaml" logs --tail=80 peer0_org1 >&2 || true
   fail "等待 Peer 的 gRPC/TLS 服务就绪超时"
 }
 
@@ -53,10 +53,10 @@ wait_peer() {
 
 require_command docker
 require_command curl
-require_image hyperledger/fabric-tools:2.5.16
-require_image hyperledger/fabric-ca:1.5.21
-require_image hyperledger/fabric-orderer:2.5.16
-require_image hyperledger/fabric-peer:2.5.16
+require_image data-fence-fabric-tools:2.5.16-amd64
+require_image data-fence-fabric-ca:1.5.21-amd64
+require_image data-fence-fabric-orderer:2.5.16-amd64
+require_image data-fence-fabric-peer:2.5.16-amd64
 
 if [ -e "$ROOT_DIR/organizations/peerOrganizations" ] || [ -e "$ROOT_DIR/organizations/ordererOrganizations" ] || [ -e "$ROOT_DIR/channel-artifacts/$CHANNEL_NAME.block" ]; then
   fail "检测到未完成的生成状态；请先检查目录，不会自动删除或覆盖"
@@ -65,12 +65,12 @@ fi
 mkdir -p "$ROOT_DIR/organizations/fabric-ca/org1" "$ROOT_DIR/organizations/peerOrganizations" "$ROOT_DIR/organizations/ordererOrganizations" "$ROOT_DIR/channel-artifacts" "$ROOT_DIR/.state"
 
 printf '[1/8] 启动 Org1 Fabric CA\n'
-docker compose --project-name fabric-mvp --file "$ROOT_DIR/docker-compose.yaml" up -d ca_org1
+docker compose --project-name data-fence --file "$ROOT_DIR/docker-compose.yaml" up -d ca_org1
 for i in $(seq 1 60); do
   if curl -kfsS "https://localhost:$CA_PORT/cainfo" >/dev/null 2>&1 && [ -f "$CA_CERT" ]; then
     break
   fi
-  [ "$i" -eq 60 ] && { docker compose --project-name fabric-mvp --file "$ROOT_DIR/docker-compose.yaml" logs --tail=80 ca_org1 >&2 || true; fail "Org1 CA 启动超时"; }
+  [ "$i" -eq 60 ] && { docker compose --project-name data-fence --file "$ROOT_DIR/docker-compose.yaml" logs --tail=80 ca_org1 >&2 || true; fail "Org1 CA 启动超时"; }
   sleep 1
 done
 
@@ -119,13 +119,13 @@ printf '[4/8] 使用本地 cryptogen 生成 Orderer 本地基础设施证书\n'
 "$ROOT_DIR/scripts/fabric-cli.sh" cryptogen generate --config="$ROOT_DIR/configtx/crypto-config-orderer.yaml" --output="$ROOT_DIR/organizations"
 
 printf '[5/8] 启动 Orderer 和 Peer\n'
-docker compose --project-name fabric-mvp --file "$ROOT_DIR/docker-compose.yaml" up -d orderer peer0_org1
+docker compose --project-name data-fence --file "$ROOT_DIR/docker-compose.yaml" up -d orderer peer0_org1
 wait_tcp localhost 17050 orderer
 export FABRIC_CFG_PATH=/etc/hyperledger/fabric
 export CORE_PEER_TLS_ENABLED=true
 export CORE_PEER_LOCALMSPID=Org1MSP
 export CORE_PEER_MSPCONFIGPATH="$ORG1_ROOT/users/Admin@org1.example.com/msp"
-export CORE_PEER_ADDRESS=localhost:17051
+export CORE_PEER_ADDRESS=peer0.org1.example.com:17051
 export CORE_PEER_TLS_ROOTCERT_FILE="$PEER_DIR/tls/ca.crt"
 wait_peer
 

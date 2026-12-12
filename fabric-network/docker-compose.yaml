@@ -1,17 +1,20 @@
 networks:
-  fabric_mvp:
-    name: fabric_mvp
+  data_fence:
+    name: data-fence-network
 
 volumes:
   orderer_data:
+    name: data-fence-orderer-data
   peer0_org1_data:
+    name: data-fence-peer0-org1-data
 
 services:
   ca_org1:
-    container_name: fabric-mvp-ca-org1
-    image: hyperledger/fabric-ca:1.5.21
+    container_name: data-fence-ca-org1
+    image: data-fence-fabric-ca:1.5.21-amd64
+    platform: linux/amd64
     restart: unless-stopped
-    networks: [fabric_mvp]
+    networks: [data_fence]
     ports:
       - "127.0.0.1:17054:7054"
     environment:
@@ -24,11 +27,12 @@ services:
     command: fabric-ca-server start -b admin:adminpw -d
 
   orderer:
-    container_name: fabric-mvp-orderer
-    image: hyperledger/fabric-orderer:2.5.16
+    container_name: data-fence-orderer
+    image: data-fence-fabric-orderer:2.5.16-amd64
+    platform: linux/amd64
     restart: unless-stopped
     networks:
-      fabric_mvp:
+      data_fence:
         aliases:
           - orderer.example.com
     ports:
@@ -61,19 +65,18 @@ services:
     command: orderer
 
   peer0_org1:
-    container_name: fabric-mvp-peer0-org1
-    image: hyperledger/fabric-peer:2.5.16
+    container_name: data-fence-peer0-org1
+    image: data-fence-fabric-peer:2.5.16-amd64
+    platform: linux/amd64
     restart: unless-stopped
-    networks: [fabric_mvp]
+    networks: [data_fence]
     ports:
       - "${PEER_BIND_IP:-127.0.0.1}:17051:7051"
-      - "127.0.0.1:17052:7052"
       - "127.0.0.1:27051:9444"
     environment:
       CORE_PEER_ID: peer0.org1.example.com
       CORE_PEER_ADDRESS: peer0.org1.example.com:7051
       CORE_PEER_LISTENADDRESS: 0.0.0.0:7051
-      CORE_PEER_CHAINCODEADDRESS: 127.0.0.1:17052
       CORE_PEER_CHAINCODELISTENADDRESS: 0.0.0.0:7052
       CORE_PEER_LOCALMSPID: Org1MSP
       CORE_LEDGER_HISTORY_ENABLEHISTORYDATABASE: "true"
@@ -88,5 +91,28 @@ services:
       - ./organizations/peerOrganizations/org1.example.com/peers/peer0.org1.example.com/msp:/etc/hyperledger/fabric/msp
       - ./organizations/peerOrganizations/org1.example.com/peers/peer0.org1.example.com/tls:/etc/hyperledger/fabric/tls
       - peer0_org1_data:/var/hyperledger/production
-      - /var/run/docker.sock:/var/run/docker.sock
     command: peer node start
+
+  data_fence_contract:
+    container_name: data-fence-contract
+    build:
+      context: ./chaincode
+      dockerfile: Dockerfile
+      platforms:
+        - linux/amd64
+    image: data-fence-contract:amd64
+    platform: linux/amd64
+    restart: unless-stopped
+    networks: [data_fence]
+    environment:
+      CHAINCODE_ID: ${CHAINCODE_ID:-pending}
+      CHAINCODE_SERVER_ADDRESS: 0.0.0.0:9999
+    depends_on:
+      peer0_org1:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/data-fence-contract", "healthcheck"]
+      interval: 5s
+      timeout: 2s
+      start_period: 5s
+      retries: 12

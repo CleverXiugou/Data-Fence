@@ -1,4 +1,4 @@
-module identity-binding
+module data-fence-contract
 
 go 1.22
 

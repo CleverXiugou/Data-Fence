@@ -3,8 +3,11 @@ services:
     build:
       context: ..
       dockerfile: deploy/single-server/api.Dockerfile
-    image: data-fence-api:local
+      platforms:
+        - linux/amd64
+    image: data-fence-api:amd64
     container_name: data-fence-api
+    platform: linux/amd64
     restart: unless-stopped
     user: "${DATA_FENCE_UID:-1000}:${DATA_FENCE_GID:-1000}"
     network_mode: host
@@ -15,6 +18,8 @@ services:
         condition: service_started
       peer0_org1:
         condition: service_started
+      data_fence_contract:
+        condition: service_healthy
     environment:
       HOST: 0.0.0.0
       PORT: "8000"
@@ -49,3 +54,17 @@ services:
       timeout: 5s
       retries: 10
       start_period: 60s
+
+  api_local_port:
+    image: data-fence-api:amd64
+    container_name: data-fence-api-port-forward
+    platform: linux/amd64
+    restart: unless-stopped
+    depends_on:
+      data_fence_api:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:18010:18010"
+    volumes:
+      - ../deploy/single-server/local-port-forward.py:/port-forward.py:ro
+    command: ["python", "/port-forward.py"]

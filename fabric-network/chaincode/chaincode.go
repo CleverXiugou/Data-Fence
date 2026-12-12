@@ -6,11 +6,14 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net"
+	"os"
 	"regexp"
 	"sort"
 	"strings"
 	"time"
 
+	"github.com/hyperledger/fabric-chaincode-go/shim"
 	"github.com/hyperledger/fabric-contract-api-go/contractapi"
 )
 
@@ -1055,11 +1058,31 @@ func (s *SmartContract) SetIdentityStatus(
 }
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "healthcheck" {
+		connection, err := net.DialTimeout("tcp", "127.0.0.1:9999", time.Second)
+		if err != nil {
+			os.Exit(1)
+		}
+		_ = connection.Close()
+		return
+	}
 	chaincode, err := contractapi.NewChaincode(&SmartContract{})
 	if err != nil {
-		panic(fmt.Sprintf("failed to create identity-binding chaincode: %v", err))
+		panic(fmt.Sprintf("failed to create data-fence-contract chaincode: %v", err))
+	}
+	if address := os.Getenv("CHAINCODE_SERVER_ADDRESS"); address != "" {
+		server := &shim.ChaincodeServer{
+			CCID:     os.Getenv("CHAINCODE_ID"),
+			Address:  address,
+			CC:       chaincode,
+			TLSProps: shim.TLSProperties{Disabled: true},
+		}
+		if err := server.Start(); err != nil {
+			panic(fmt.Sprintf("failed to start data-fence-contract chaincode server: %v", err))
+		}
+		return
 	}
 	if err := chaincode.Start(); err != nil {
-		panic(fmt.Sprintf("failed to start identity-binding chaincode: %v", err))
+		panic(fmt.Sprintf("failed to start data-fence-contract chaincode: %v", err))
 	}
 }

@@ -10,7 +10,7 @@ ROOT_DIR = Path(__file__).resolve().parents[1]
 class Settings:
     root_dir: Path = ROOT_DIR
     channel_name: str = "mychannel"
-    chaincode_name: str = "identity-binding"
+    chaincode_name: str = "data-fence-contract"
     ca_url: str = "https://localhost:17054"
     ca_name: str = "ca-org1"
     ca_cert: Path = ROOT_DIR / "organizations/fabric-ca/org1/ca-cert.pem"

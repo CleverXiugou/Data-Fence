@@ -42,7 +42,7 @@ class FabricService:
 
     def _profile(self) -> dict[str, Any]:
         return {
-            "name": "fabric-mvp",
+            "name": "data-fence",
             "version": "1.0.0",
             "client": {"organization": "Org1"},
             "organizations": {

@@ -15,8 +15,8 @@ esac
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd -- "$SCRIPT_DIR/../.." && pwd)"
-TOOLS_IMAGE="${FABRIC_TOOLS_IMAGE:-hyperledger/fabric-tools:2.5.16}"
-CA_IMAGE="${FABRIC_CA_IMAGE:-hyperledger/fabric-ca:1.5.21}"
+TOOLS_IMAGE="${FABRIC_TOOLS_IMAGE:-data-fence-fabric-tools:2.5.16-amd64}"
+CA_IMAGE="${FABRIC_CA_IMAGE:-data-fence-fabric-ca:1.5.21-amd64}"
 
 if [[ "$TOOL" == "fabric-ca-client" ]]; then
   IMAGE="$CA_IMAGE"
@@ -60,8 +60,9 @@ for argument in "$@"; do
   CONTAINER_ARGS+=("$(rewrite_project_path "$argument")")
 done
 
-exec docker run --rm \
+exec docker run --rm --platform linux/amd64 \
   --network host \
+  --add-host peer0.org1.example.com:127.0.0.1 \
   --user "$(id -u):$(id -g)" \
   --volume "$PROJECT_ROOT:/workspace" \
   --workdir /workspace \

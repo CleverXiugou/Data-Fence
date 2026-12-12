@@ -1,155 +1,51 @@
-# Data-Fence single-server Docker deployment
+# Data-Fence 单机部署
 
-The existing Fabric CA, Orderer and Peer stay in the `fabric-mvp` Compose project. `docker-compose.api.yaml` adds the unified FastAPI container to that stack. The API container uses host networking so its existing Fabric SDK settings continue to reach `localhost:17050`, `localhost:17051` and `localhost:17054`. Fabric chaincode continues to run in Docker containers launched by the Peer. Initialization and chaincode administration use one-shot containers from Fabric Tools and Fabric CA images.
+在 Ubuntu 或 WSL 2 上安装 Docker Engine 和 Docker Compose v2，并确保当前用户可以访问 Docker。首次部署会下载 linux/amd64 的 Fabric 镜像，并用 `data-fence-` 前缀标记。全 Docker 模式还会构建 `data-fence-admin:amd64` 和 `data-fence-api:amd64`。
 
-The API container mounts the current Fabric certificates, wallet and DACF state from the project directories. The migration does not reset the Fabric channel, ledger, identities, ciphertext database or DACF setup.
+从仓库根目录执行以下任意一个脚本。
 
-## One-command migration of the existing amd64 server
+| 命令 | 行为 |
+| --- | --- |
+| `bash deploy/single-server/start.sh` | 启动 Data-Fence API、Fabric CA、Peer 和 Orderer。首次部署或重置后创建 Fabric 证书和通道并部署链码。已有部署使用原来的数据。 |
+| `bash deploy/single-server/stop.sh` | 停止整套服务，保留账本、钱包和 DACF 数据。 |
+| `bash deploy/single-server/reset.sh` | 停止整套服务，删除 Fabric 账本卷、证书、通道、身份钱包和 `release/.state` 中的 DACF 数据及旧初始化归档。服务保持关闭，之后手动执行 `start.sh`。 |
 
-From the project root in WSL, run:
+Fabric 容器分别命名为 `data-fence-ca-org1`、`data-fence-orderer`、`data-fence-peer0-org1` 和 `data-fence-contract`。Peer、Orderer、CA、`data-fence-contract` 链码服务和 API 都由 `data-fence` Compose 项目管理，并固定使用 `linux/amd64` 镜像。Fabric 链码名为 `data-fence-contract`，应用的身份绑定 HTTP API 路径仍为 `/api/v1/identity-bindings`。链码服务使用 Fabric CCAAS 模式，由 Compose 直接启停和查看。修改链码实现后，递增 `deploy/single-server/lifecycle.py` 中的 `CHAINCODE_VERSION`，再运行 `start.sh` 或 `fabric-network/scripts/deploy_chaincode.sh` 完成链码升级。
+
+## 本地混合运行
+
+混合模式把 FastAPI 跑在 WSL 的 Python 虚拟环境里，Fabric CA、Peer 和 Orderer 跑在 Docker 里。虚拟环境需要装好 PBC 依赖和 `release/requirements.txt`，并能导入 Charm。在 WSL 的仓库根目录运行：
 
 ```bash
-bash deploy/single-server/deploy-docker.sh
+bash deploy/single-server/start.sh --hybrid
+bash deploy/single-server/stop.sh --hybrid
+bash deploy/single-server/reset.sh --hybrid
 ```
 
-The script defaults to SSH user `eric`, server `219.228.135.118` and project path `/home/eric/Data-Fence`. Override these with `DEPLOY_USER`, `DATA_FENCE_SERVER_IP` or `REMOTE_PROJECT_ROOT` if needed. SSH and sudo may prompt for passwords.
+脚本使用当前激活的虚拟环境，也会按 `.venv`、`fabric-network/.venv`、`release/.venv` 的顺序查找。API 监听 `127.0.0.1:8000`，日志写入 `release/.state/local-api.log`。
 
-The script transfers the current source while preserving server-generated credentials, ledgers and application state. It imports the prebuilt API, administration and Fabric Tools images before stopping the existing `dacf-api.service` and `dacf-fabric.service`, then starts Fabric and FastAPI with the existing Compose project name. It does not run `setup_fresh_dev.py --reset` or remove Docker volumes.
+同一检出目录的两种模式共用账本、钱包和 DACF 数据。切换模式前先用当前模式的 `stop.sh`。默认模式为全 Docker，也可显式传入 `--docker`。混合模式重置后同样保持关停，下一次启动后需要手动初始化 DACF。
 
-The local Docker image must be built for `linux/amd64` and tagged `data-fence-api:local`. Build it before deployment with:
+## 首次启动或重置后的手动初始化
 
-```bash
-docker build --file deploy/single-server/api.Dockerfile --tag data-fence-api:local .
-```
+打开 Swagger UI（`http://<服务器IP>:8000/docs`），依次执行以下操作。
 
-The one-command script builds the administration image, pulls and includes the Fabric Tools image if needed, then uploads all images with the source archive. The server does not need internet access for these images or Python/Charm dependencies. It must already have the Fabric network images required by the existing deployment.
+本机 WSL 中的 Windows 浏览器使用 `http://127.0.0.1:18010/docs`。
 
-For a fresh deployment, initialize the Fabric network and API through the administration container:
+1. 调用 `POST /v1/algorithm/genca`，提交 `{"action":"init","authorities":["UT","UT_BACKUP"]}`。机构名按实际使用的属性后缀填写。再提交 `{"action":"status"}` 查看选举结果，直到响应中的 `CA` 有值。
+2. 调用 `POST /v1/algorithm/instance`，请求体留空。
+3. 调用 `POST /v1/algorithm/global-setup`，请求体留空。
+4. 为每个属性机构调用一次 `POST /v1/algorithm/auth-setup`，例如提交 `{"name":"UT"}`。
+5. 按业务需要重新登记身份和属性，签发属性私钥并登记通行证。
 
-```bash
-bash deploy/single-server/admin.sh setup
-```
+正常停止后再次启动时，可继续使用已经初始化的算法状态。[统一接口文档](../../docs/DACF接口文档.md)
 
-The host needs Docker access and Compose. Python and Go are not required for running the API or managing Fabric through the provided administration commands.
-
-After migration, use the project helper to manage the whole stack. It loads `fresh-dev.env` and sets the persistent DACF state mount automatically:
+## 检查运行状态
 
 ```bash
-bash deploy/single-server/compose.sh ps
-bash deploy/single-server/compose.sh stop
-bash deploy/single-server/compose.sh start
-```
-
-## Rename the server project directory
-
-For an existing Docker deployment at `/home/eric/DACF`, stop the project without deleting named ledger volumes, rename the directory, update the saved absolute DACF data path, then start from the new location:
-
-```bash
-sudo systemctl disable --now dacf-api.service dacf-fabric.service 2>/dev/null || true
-sudo docker compose \
-  --project-name fabric-mvp \
-  --file /home/eric/DACF/fabric-network/docker-compose.yaml \
-  --file /home/eric/DACF/deploy/single-server/docker-compose.api.yaml \
-  down
-sudo mv /home/eric/DACF /home/eric/Data-Fence
-sudo sed -i 's|/home/eric/DACF|/home/eric/Data-Fence|g' \
-  /home/eric/Data-Fence/release/.state/fresh-dev.env
-cd /home/eric/Data-Fence
-bash deploy/single-server/compose.sh up -d
-curl --fail --retry 30 --retry-delay 2 --retry-connrefused \
-  http://127.0.0.1:8000/health
-```
-
-The Compose project name remains `fabric-mvp`, so the existing named Fabric ledger volumes remain associated with the stack. The rename does not run the network reset command.
-
-## Move an existing deployment from `/opt/fabric-system/DACF`
-
-Stop the API and the Fabric Compose stack before moving the project. Use the old path for the shutdown command and do not add `--volumes`:
-
-```bash
-sudo systemctl disable --now dacf-api.service dacf-fabric.service 2>/dev/null || true
-sudo docker stop data-fence-api 2>/dev/null || true
-sudo docker compose \
-  --project-name fabric-mvp \
-  --file /opt/fabric-system/DACF/fabric-network/docker-compose.yaml \
-  --file /opt/fabric-system/DACF/deploy/single-server/docker-compose.api.yaml \
-  down
-```
-
-Copy the complete project, including hidden state directories, to the new location:
-
-```bash
-sudo mkdir -p /home/eric/DACF
-sudo rsync -aHAX --numeric-ids /opt/fabric-system/DACF/ /home/eric/DACF/
-sudo sed -i 's|/opt/fabric-system/DACF|/home/eric/DACF|g' \
-  /home/eric/DACF/release/.state/fresh-dev.env
-```
-
-Verify that the initialized state and Docker ledger volumes remain present:
-
-```bash
-test -f /home/eric/DACF/release/.state/fresh-dev.env
-test -f /home/eric/DACF/fabric-network/channel-artifacts/mychannel.block
-sudo docker volume ls --filter name=fabric-mvp
-```
-
-Start the project from the new path using the existing API image:
-
-```bash
-cd /home/eric/DACF
-source release/.state/fresh-dev.env
-export DATA_FENCE_UID="$(id -u)" DATA_FENCE_GID="$(id -g)"
-export DACF_DATA_DIR_HOST="$DACF_DATA_DIR"
-sudo --preserve-env=DATA_FENCE_UID,DATA_FENCE_GID,DACF_DATA_DIR_HOST \
-  docker compose --project-name fabric-mvp \
-  --file fabric-network/docker-compose.yaml \
-  --file deploy/single-server/docker-compose.api.yaml up -d
-curl --fail --retry 30 --retry-delay 2 --retry-connrefused http://127.0.0.1:8000/health
-```
-
-After verifying the API, the old project directory can be removed separately. Keep it until the moved service has passed API and Fabric checks.
-
-To rebuild the local image after changing the API or its dependencies, run this from the project root on the amd64 workstation:
-
-```bash
-docker build --file deploy/single-server/api.Dockerfile --tag data-fence-api:local .
-```
-
-## Check and manage the Docker deployment
-
-Run these commands on the server from the repository root:
-
-```bash
-docker compose \
-  --project-name fabric-mvp \
-  --file fabric-network/docker-compose.yaml \
-  --file deploy/single-server/docker-compose.api.yaml \
-  ps
-
+docker ps --filter label=com.docker.compose.project=data-fence
 curl -fsS http://127.0.0.1:8000/health
 docker logs --tail 100 data-fence-api
 ```
 
-The API container is named `data-fence-api` and listens on port 8000. To restart it:
-
-```bash
-docker restart data-fence-api
-```
-
-To stop only FastAPI:
-
-```bash
-docker stop data-fence-api
-```
-
-To stop the whole stack without removing its data, use both Compose files and omit `--volumes`:
-
-```bash
-docker compose \
-  --project-name fabric-mvp \
-  --file fabric-network/docker-compose.yaml \
-  --file deploy/single-server/docker-compose.api.yaml \
-  down
-```
-
-Limit inbound TCP port 8000 to trusted lab clients with the server firewall. Fabric CA, Peer and Orderer ports remain bound according to `fabric-network/docker-compose.yaml`.
+混合模式查看 API 日志时，执行 `tail -n 100 release/.state/local-api.log`。
